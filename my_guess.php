@@ -424,6 +424,24 @@ if ($activeBoards) {
                                             </td>
                                         </tr>
                                     <?php endforeach; ?>
+                                    <?php
+                                    $totalSpending = 0.0;
+                                    $totalReward = 0.0;
+                                    foreach ($guesses as $guess) {
+                                        $gid = (int)$guess['id'];
+                                        $totalSpending += (float)($spendingByGuess[$gid] ?? 0);
+                                        if (isset($rewardStatusByGuess[$gid])) {
+                                            continue;
+                                        }
+                                        $totalReward += (float)($rewardByGuess[$gid] ?? 0);
+                                    }
+                                    ?>
+                                    <tr class="table-light fw-semibold">
+                                        <td colspan="2">Total</td>
+                                        <td><?= number_format($totalSpending, 2) ?></td>
+                                        <td><?= number_format($totalReward, 2) ?></td>
+                                        <td></td>
+                                    </tr>
                                 </tbody>
                             </table>
                         </div>
