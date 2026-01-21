@@ -1,0 +1,103 @@
+<?php
+declare(strict_types=1);
+
+require_once __DIR__ . '/includes/auth.php';
+require_once __DIR__ . '/includes/db.php';
+
+if (current_role() !== 3) {
+    header('Location: ' . BASE_PATH . '/login.php');
+    exit;
+}
+
+$pdo = db();
+$userId = (int)($_SESSION['user_id'] ?? 0);
+$guessId = (int)($_GET['id'] ?? 0);
+if ($guessId <= 0) {
+    echo '<div class="alert alert-danger">Invalid guess.</div>';
+    exit;
+}
+
+$stmt = $pdo->prepare('
+    SELECT g.id, g.created_at
+    FROM guesses g
+    WHERE g.id = ? AND g.user_id = ?
+    LIMIT 1
+');
+$stmt->execute([$guessId, $userId]);
+$guess = $stmt->fetch();
+if (!$guess) {
+    echo '<div class="alert alert-warning">Guess not found.</div>';
+    exit;
+}
+
+$stmt = $pdo->prepare('
+    SELECT gi.question_id, o.item
+    FROM guess_item gi
+    JOIN options o ON o.id = gi.options_id
+    WHERE gi.guess_id = ?
+    ORDER BY gi.id ASC
+');
+$stmt->execute([$guessId]);
+$optionRows = $stmt->fetchAll();
+
+$optionsByQuestion = [];
+$questionIds = [];
+foreach ($optionRows as $row) {
+    $qid = (int)$row['question_id'];
+    $questionIds[$qid] = $qid;
+    $optionsByQuestion[$qid][] = $row['item'];
+}
+
+$questions = [];
+if ($questionIds) {
+    $inQuestions = implode(',', array_fill(0, count($questionIds), '?'));
+    $stmt = $pdo->prepare("SELECT id, context, factor FROM questions WHERE id IN ($inQuestions)");
+    $stmt->execute(array_values($questionIds));
+    foreach ($stmt->fetchAll() as $row) {
+        $questions[(int)$row['id']] = $row;
+    }
+}
+
+$stmt = $pdo->prepare('SELECT question_id, amount, factored_amount FROM guess_val WHERE guess_id = ? AND user_id = ?');
+$stmt->execute([$guessId, $userId]);
+$amountRows = $stmt->fetchAll();
+$amountsByQuestion = [];
+$factoredByQuestion = [];
+foreach ($amountRows as $row) {
+    $amountsByQuestion[(int)$row['question_id']] = (float)$row['amount'];
+    $factoredByQuestion[(int)$row['question_id']] = (float)$row['factored_amount'];
+}
+
+$totalAmount = 0.0;
+$totalFactored = 0.0;
+?>
+<div class="mb-3">
+    <div class="fw-semibold">Guess #<?= (int)$guess['id'] ?></div>
+    <div class="text-muted small"><?= htmlspecialchars($guess['created_at'] ?? '', ENT_QUOTES, 'UTF-8') ?></div>
+</div>
+
+<?php if (!$questionIds): ?>
+    <div class="alert alert-info">No items found for this guess.</div>
+<?php else: ?>
+    <?php foreach ($questionIds as $qid): ?>
+        <?php
+        $question = $questions[$qid] ?? ['context' => 'Unknown question', 'factor' => 1];
+        $opts = $optionsByQuestion[$qid] ?? [];
+        $amount = $amountsByQuestion[$qid] ?? 0.0;
+        $factored = $factoredByQuestion[$qid] ?? ($amount * (float)$question['factor']);
+        $totalAmount += $amount;
+        $totalFactored += $factored;
+        ?>
+        <div class="border rounded-3 p-3 mb-3">
+            <div class="fw-semibold"><?= htmlspecialchars($question['context'], ENT_QUOTES, 'UTF-8') ?></div>
+            <div class="small text-muted mb-2">Factor: <?= htmlspecialchars((string)$question['factor'], ENT_QUOTES, 'UTF-8') ?></div>
+            <div class="mb-2">
+                <?php foreach ($opts as $opt): ?>
+                    <span class="badge text-bg-light me-1"><?= htmlspecialchars($opt, ENT_QUOTES, 'UTF-8') ?></span>
+                <?php endforeach; ?>
+            </div>
+            <div class="small text-muted">Amount: <?= number_format($amount, 2) ?> · Factored: <?= number_format($factored, 2) ?></div>
+        </div>
+    <?php endforeach; ?>
+    <div class="fw-semibold">Total Amount: <?= number_format($totalAmount, 2) ?> · Total Factored: <?= number_format($totalFactored, 2) ?></div>
+<?php endif; ?>
