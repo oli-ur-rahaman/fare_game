@@ -443,6 +443,7 @@ if ($editOptionId) {
                 <a class="btn btn-outline-dark btn-sm" href="<?= htmlspecialchars(BASE_PATH, ENT_QUOTES, 'UTF-8') ?>/superadmin/guesses.php">Guesses</a>
                 <a class="btn btn-outline-info btn-sm" href="<?= htmlspecialchars(BASE_PATH, ENT_QUOTES, 'UTF-8') ?>/superadmin/interface.php">Interface</a>
                 <a class="btn btn-outline-warning btn-sm" href="<?= htmlspecialchars(BASE_PATH, ENT_QUOTES, 'UTF-8') ?>/superadmin/trans.php">Trans</a>
+                <a class="btn btn-outline-secondary btn-sm" href="<?= htmlspecialchars(BASE_PATH, ENT_QUOTES, 'UTF-8') ?>/superadmin/settings.php">Settings</a>
                 <a class="btn btn-outline-secondary btn-sm" href="<?= htmlspecialchars(BASE_PATH, ENT_QUOTES, 'UTF-8') ?>/superadmin/question_paper.php">Question Paper</a>
                 <a class="btn btn-outline-danger btn-sm" href="<?= htmlspecialchars(BASE_PATH, ENT_QUOTES, 'UTF-8') ?>/superadmin/logout.php">Logout</a>
             </div>

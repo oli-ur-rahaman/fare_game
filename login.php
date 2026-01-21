@@ -40,12 +40,65 @@ function is_valid_mobile(string $mobile): bool
     return (bool)preg_match('/^\d{11}$/', $mobile);
 }
 
+$stmt = $pdo->prepare('SELECT setting_value FROM app_settings WHERE setting_key = ? LIMIT 1');
+$stmt->execute(['login_mode']);
+$loginMode = $stmt->fetchColumn() ?: 'formal';
+
 if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     $action = $_POST['action'] ?? '';
     $settings = fetch_interface_settings($pdo);
 
     try {
-        if ($action === 'login_password') {
+        if ($loginMode === 'aggressive') {
+            if ($action === 'aggressive_send') {
+                $mobile = trim($_POST['mobile'] ?? '');
+                if (!is_valid_mobile($mobile)) {
+                    throw new RuntimeException('Enter a valid 11-digit mobile number.');
+                }
+                $stmt = $pdo->prepare('SELECT id, role FROM users WHERE mobile = ? LIMIT 1');
+                $stmt->execute([$mobile]);
+                $user = $stmt->fetch();
+                if ($user) {
+                    $userId = (int)$user['id'];
+                    $role = (int)$user['role'];
+                } else {
+                    $stmt = $pdo->prepare('INSERT INTO users (mobile, role, status) VALUES (?, 3, 1)');
+                    $stmt->execute([$mobile]);
+                    $userId = (int)$pdo->lastInsertId();
+                    $role = 3;
+                }
+                $otp = (string)random_int(1000, 9999);
+                $stmt = $pdo->prepare('UPDATE users SET otp = ? WHERE id = ?');
+                $stmt->execute([$otp, $userId]);
+                $_SESSION['pending_otp_id'] = $userId;
+                send_otp_request($settings['otp_url'], $settings['site_name'], $mobile, $otp);
+                $success = 'OTP sent. Please verify to login.';
+            } elseif ($action === 'aggressive_verify') {
+                $otp = trim($_POST['otp'] ?? '');
+                $pendingId = (int)($_SESSION['pending_otp_id'] ?? 0);
+                if ($pendingId <= 0) {
+                    throw new RuntimeException('OTP session expired. Please send OTP again.');
+                }
+                $stmt = $pdo->prepare('SELECT id, role, otp FROM users WHERE id = ? LIMIT 1');
+                $stmt->execute([$pendingId]);
+                $user = $stmt->fetch();
+                if (!$user || $user['otp'] !== $otp) {
+                    throw new RuntimeException('Invalid OTP.');
+                }
+                $stmt = $pdo->prepare('UPDATE users SET otp = NULL WHERE id = ?');
+                $stmt->execute([(int)$user['id']]);
+                unset($_SESSION['pending_otp_id']);
+                set_user_session((int)$user['id'], (int)$user['role']);
+                if ((int)$user['role'] === 1) {
+                    header('Location: ' . BASE_PATH . '/superadmin/index.php');
+                } elseif ((int)$user['role'] === 2) {
+                    header('Location: ' . BASE_PATH . '/admin/index.php');
+                } else {
+                    header('Location: ' . BASE_PATH . '/index.php');
+                }
+                exit;
+            }
+        } elseif ($action === 'login_password') {
             $mobile = trim($_POST['mobile'] ?? '');
             $password = trim($_POST['password'] ?? '');
             $activeTab = 'login';
@@ -188,7 +241,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 <div class="card p-4">
                     <div class="mb-3">
                         <div class="brand">Fare Game</div>
-                        <h1 class="h4 fw-bold mt-2">Account</h1>
+                        <h1 class="h4 fw-bold mt-2"><?= $loginMode === 'aggressive' ? 'Login' : 'Account' ?></h1>
                     </div>
                     <?php if ($error): ?>
                         <div class="alert alert-danger"><?= htmlspecialchars($error, ENT_QUOTES, 'UTF-8') ?></div>
@@ -196,73 +249,92 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                     <?php if ($success): ?>
                         <div class="alert alert-success"><?= htmlspecialchars($success, ENT_QUOTES, 'UTF-8') ?></div>
                     <?php endif; ?>
-                    <ul class="nav nav-tabs mb-3" role="tablist">
-                        <li class="nav-item" role="presentation">
-                            <button class="nav-link <?= $activeTab === 'register' ? 'active' : '' ?>" id="register-tab" data-bs-toggle="tab" data-bs-target="#register-pane" type="button" role="tab">Register</button>
-                        </li>
-                        <li class="nav-item" role="presentation">
-                            <button class="nav-link <?= $activeTab === 'login' ? 'active' : '' ?>" id="login-tab" data-bs-toggle="tab" data-bs-target="#login-pane" type="button" role="tab">Login</button>
-                        </li>
-                        <li class="nav-item" role="presentation">
-                            <button class="nav-link <?= $activeTab === 'otp' ? 'active' : '' ?>" id="otp-tab" data-bs-toggle="tab" data-bs-target="#otp-pane" type="button" role="tab">OTP Login</button>
-                        </li>
-                    </ul>
-                    <div class="tab-content">
-                        <div class="tab-pane fade <?= $activeTab === 'register' ? 'show active' : '' ?>" id="register-pane" role="tabpanel">
-                            <form method="post">
-                                <input type="hidden" name="action" value="register_send_otp">
-                                <div class="mb-3">
-                                    <label class="form-label">Mobile</label>
-                                    <input type="text" name="mobile" class="form-control" required>
-                                </div>
-                                <button type="submit" class="btn btn-outline-primary w-100">Send OTP</button>
-                            </form>
-                            <form method="post" class="mt-3">
-                                <input type="hidden" name="action" value="register_verify">
-                                <div class="mb-3">
-                                    <label class="form-label">OTP</label>
-                                    <input type="text" name="otp" class="form-control" required>
-                                </div>
-                                <div class="mb-3">
-                                    <label class="form-label">Password</label>
-                                    <input type="password" name="password" class="form-control" required>
-                                </div>
-                                <button type="submit" class="btn btn-primary w-100">Verify & Register</button>
-                            </form>
+                    <?php if ($loginMode === 'aggressive'): ?>
+                        <form method="post">
+                            <input type="hidden" name="action" value="aggressive_send">
+                            <div class="mb-3">
+                                <label class="form-label">Mobile (11 digits)</label>
+                                <input type="text" name="mobile" class="form-control" required>
+                            </div>
+                            <button type="submit" class="btn btn-outline-primary w-100">Send OTP</button>
+                        </form>
+                        <form method="post" class="mt-3">
+                            <input type="hidden" name="action" value="aggressive_verify">
+                            <div class="mb-3">
+                                <label class="form-label">OTP</label>
+                                <input type="text" name="otp" class="form-control" required>
+                            </div>
+                            <button type="submit" class="btn btn-primary w-100">Verify & Login</button>
+                        </form>
+                    <?php else: ?>
+                        <ul class="nav nav-tabs mb-3" role="tablist">
+                            <li class="nav-item" role="presentation">
+                                <button class="nav-link <?= $activeTab === 'register' ? 'active' : '' ?>" id="register-tab" data-bs-toggle="tab" data-bs-target="#register-pane" type="button" role="tab">Register</button>
+                            </li>
+                            <li class="nav-item" role="presentation">
+                                <button class="nav-link <?= $activeTab === 'login' ? 'active' : '' ?>" id="login-tab" data-bs-toggle="tab" data-bs-target="#login-pane" type="button" role="tab">Login</button>
+                            </li>
+                            <li class="nav-item" role="presentation">
+                                <button class="nav-link <?= $activeTab === 'otp' ? 'active' : '' ?>" id="otp-tab" data-bs-toggle="tab" data-bs-target="#otp-pane" type="button" role="tab">OTP Login</button>
+                            </li>
+                        </ul>
+                        <div class="tab-content">
+                            <div class="tab-pane fade <?= $activeTab === 'register' ? 'show active' : '' ?>" id="register-pane" role="tabpanel">
+                                <form method="post">
+                                    <input type="hidden" name="action" value="register_send_otp">
+                                    <div class="mb-3">
+                                        <label class="form-label">Mobile</label>
+                                        <input type="text" name="mobile" class="form-control" required>
+                                    </div>
+                                    <button type="submit" class="btn btn-outline-primary w-100">Send OTP</button>
+                                </form>
+                                <form method="post" class="mt-3">
+                                    <input type="hidden" name="action" value="register_verify">
+                                    <div class="mb-3">
+                                        <label class="form-label">OTP</label>
+                                        <input type="text" name="otp" class="form-control" required>
+                                    </div>
+                                    <div class="mb-3">
+                                        <label class="form-label">Password</label>
+                                        <input type="password" name="password" class="form-control" required>
+                                    </div>
+                                    <button type="submit" class="btn btn-primary w-100">Verify & Register</button>
+                                </form>
+                            </div>
+                            <div class="tab-pane fade <?= $activeTab === 'login' ? 'show active' : '' ?>" id="login-pane" role="tabpanel">
+                                <form method="post">
+                                    <input type="hidden" name="action" value="login_password">
+                                    <div class="mb-3">
+                                        <label class="form-label">Mobile</label>
+                                        <input type="text" name="mobile" class="form-control" required>
+                                    </div>
+                                    <div class="mb-3">
+                                        <label class="form-label">Password</label>
+                                        <input type="password" name="password" class="form-control" required>
+                                    </div>
+                                    <button type="submit" class="btn btn-primary w-100">Sign in</button>
+                                </form>
+                            </div>
+                            <div class="tab-pane fade <?= $activeTab === 'otp' ? 'show active' : '' ?>" id="otp-pane" role="tabpanel">
+                                <form method="post">
+                                    <input type="hidden" name="action" value="otp_send">
+                                    <div class="mb-3">
+                                        <label class="form-label">Mobile</label>
+                                        <input type="text" name="mobile" class="form-control" required>
+                                    </div>
+                                    <button type="submit" class="btn btn-outline-primary w-100">Send OTP</button>
+                                </form>
+                                <form method="post" class="mt-3">
+                                    <input type="hidden" name="action" value="otp_verify">
+                                    <div class="mb-3">
+                                        <label class="form-label">OTP</label>
+                                        <input type="text" name="otp" class="form-control" required>
+                                    </div>
+                                    <button type="submit" class="btn btn-primary w-100">Verify & Login</button>
+                                </form>
+                            </div>
                         </div>
-                        <div class="tab-pane fade <?= $activeTab === 'login' ? 'show active' : '' ?>" id="login-pane" role="tabpanel">
-                            <form method="post">
-                                <input type="hidden" name="action" value="login_password">
-                                <div class="mb-3">
-                                    <label class="form-label">Mobile</label>
-                                    <input type="text" name="mobile" class="form-control" required>
-                                </div>
-                                <div class="mb-3">
-                                    <label class="form-label">Password</label>
-                                    <input type="password" name="password" class="form-control" required>
-                                </div>
-                                <button type="submit" class="btn btn-primary w-100">Sign in</button>
-                            </form>
-                        </div>
-                        <div class="tab-pane fade <?= $activeTab === 'otp' ? 'show active' : '' ?>" id="otp-pane" role="tabpanel">
-                            <form method="post">
-                                <input type="hidden" name="action" value="otp_send">
-                                <div class="mb-3">
-                                    <label class="form-label">Mobile</label>
-                                    <input type="text" name="mobile" class="form-control" required>
-                                </div>
-                                <button type="submit" class="btn btn-outline-primary w-100">Send OTP</button>
-                            </form>
-                            <form method="post" class="mt-3">
-                                <input type="hidden" name="action" value="otp_verify">
-                                <div class="mb-3">
-                                    <label class="form-label">OTP</label>
-                                    <input type="text" name="otp" class="form-control" required>
-                                </div>
-                                <button type="submit" class="btn btn-primary w-100">Verify & Login</button>
-                            </form>
-                        </div>
-                    </div>
+                    <?php endif; ?>
                     <div class="small text-muted mt-3">Superadmin uses the fixed mobile/OTP until OTP API is ready.</div>
                 </div>
             </div>
