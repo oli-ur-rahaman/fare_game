@@ -63,7 +63,8 @@ if ($boards) {
     <nav class="navbar navbar-expand-lg bg-white border-bottom">
         <div class="container-fluid">
             <span class="navbar-brand fw-bold">Question Paper</span>
-            <div class="ms-auto">
+            <div class="ms-auto d-flex gap-2">
+                <a class="btn btn-outline-secondary btn-sm" href="<?= htmlspecialchars(BASE_PATH, ENT_QUOTES, 'UTF-8') ?>/profile.php">Profile</a>
                 <a class="btn btn-outline-secondary btn-sm" href="<?= htmlspecialchars(BASE_PATH, ENT_QUOTES, 'UTF-8') ?>/superadmin/index.php">Back to Control</a>
             </div>
         </div>

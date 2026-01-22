@@ -22,6 +22,36 @@ function take_flash(): ?array
     return $flash;
 }
 
+function set_popup_flash(string $message): void
+{
+    $_SESSION['popup_success'] = $message;
+}
+
+function take_popup_flash(): ?string
+{
+    if (empty($_SESSION['popup_success'])) {
+        return null;
+    }
+    $message = $_SESSION['popup_success'];
+    unset($_SESSION['popup_success']);
+    return $message;
+}
+
+function set_modal_flash(array $data): void
+{
+    $_SESSION['modal_recharge'] = $data;
+}
+
+function take_modal_flash(): ?array
+{
+    if (empty($_SESSION['modal_recharge'])) {
+        return null;
+    }
+    $data = $_SESSION['modal_recharge'];
+    unset($_SESSION['modal_recharge']);
+    return $data;
+}
+
 $editId = (int)($_GET['edit_id'] ?? 0);
 $search = trim($_GET['q'] ?? '');
 $statusFilter = trim($_GET['status'] ?? '');
@@ -29,7 +59,51 @@ $statusFilter = trim($_GET['status'] ?? '');
 if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     $action = $_POST['action'] ?? '';
     try {
-        if ($action === 'accept') {
+        if ($action === 'add_recharge') {
+            $mobile = trim($_POST['mobile'] ?? '');
+            $amount = (float)($_POST['amount'] ?? 0);
+            if (!preg_match('/^\d{11}$/', $mobile)) {
+                throw new RuntimeException('Enter a valid 11-digit mobile number.');
+            }
+            if ($amount <= 0) {
+                throw new RuntimeException('Enter a valid amount.');
+            }
+            $stmt = $pdo->prepare('SELECT id FROM users WHERE mobile = ? LIMIT 1');
+            $stmt->execute([$mobile]);
+            $userId = (int)($stmt->fetchColumn() ?? 0);
+            if ($userId <= 0) {
+                $_SESSION['pending_recharge'] = [
+                    'mobile' => $mobile,
+                    'amount' => $amount,
+                ];
+                set_modal_flash([
+                    'title' => 'New User',
+                    'message' => 'User not found. Do you want to register this mobile and add recharge?',
+                ]);
+            } else {
+                $pdo->beginTransaction();
+                $stmt = $pdo->prepare('INSERT INTO recharge (user_id, amount, tnx_num, status) VALUES (?, ?, ?, 1)');
+                $stmt->execute([$userId, $amount, 'ADMIN']);
+                $pdo->commit();
+                flash('Recharge added.');
+                set_popup_flash('Recharge added successfully.');
+            }
+        } elseif ($action === 'confirm_new_user_recharge') {
+            $data = $_SESSION['pending_recharge'] ?? null;
+            if (!$data) {
+                throw new RuntimeException('No pending recharge.');
+            }
+            $pdo->beginTransaction();
+            $stmt = $pdo->prepare('INSERT INTO users (mobile, role, status) VALUES (?, 3, 1)');
+            $stmt->execute([$data['mobile']]);
+            $userId = (int)$pdo->lastInsertId();
+            $stmt = $pdo->prepare('INSERT INTO recharge (user_id, amount, tnx_num, status) VALUES (?, ?, ?, 1)');
+            $stmt->execute([$userId, (float)$data['amount'], 'ADMIN']);
+            $pdo->commit();
+            unset($_SESSION['pending_recharge']);
+            flash('User created and recharge added.');
+            set_popup_flash('User created and recharge added successfully.');
+        } elseif ($action === 'accept') {
             $id = (int)($_POST['id'] ?? 0);
             $stmt = $pdo->prepare('UPDATE recharge SET status = 1 WHERE id = ?');
             $stmt->execute([$id]);
@@ -52,6 +126,9 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             flash('Recharge updated.');
         }
     } catch (Throwable $e) {
+        if ($pdo->inTransaction()) {
+            $pdo->rollBack();
+        }
         flash('Action failed: ' . $e->getMessage(), 'danger');
     }
     header('Location: ' . BASE_PATH . '/superadmin/trans.php');
@@ -59,6 +136,8 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
 }
 
 $flash = take_flash();
+$modalRecharge = take_modal_flash();
+$popupSuccess = take_popup_flash();
 $conditions = [];
 $params = [];
 if ($search !== '') {
@@ -108,13 +187,18 @@ if ($editId) {
             border: 0;
             box-shadow: 0 16px 30px rgba(15, 23, 42, 0.1);
         }
+        .glass {
+            background: rgba(255, 255, 255, 0.88);
+            backdrop-filter: blur(10px);
+        }
     </style>
 </head>
 <body>
     <nav class="navbar navbar-expand-lg bg-white border-bottom">
         <div class="container-fluid">
             <span class="navbar-brand fw-bold">Recharge Transactions</span>
-            <div class="ms-auto">
+            <div class="ms-auto d-flex gap-2">
+                <a class="btn btn-outline-secondary btn-sm" href="<?= htmlspecialchars(BASE_PATH, ENT_QUOTES, 'UTF-8') ?>/profile.php">Profile</a>
                 <a class="btn btn-outline-secondary btn-sm" href="<?= htmlspecialchars(BASE_PATH, ENT_QUOTES, 'UTF-8') ?>/superadmin/index.php">Back</a>
             </div>
         </div>
@@ -159,6 +243,24 @@ if ($editId) {
                 </div>
             </div>
             <div class="col-lg-8">
+                <div class="card p-4 mb-4">
+                    <h2 class="h6 text-uppercase text-muted mb-3">Recharge</h2>
+                    <form method="post" class="row g-3">
+                        <input type="hidden" name="action" value="add_recharge">
+                        <div class="col-md-5">
+                            <label class="form-label">Mobile (11 digits)</label>
+                            <input type="text" name="mobile" class="form-control" required minlength="11" maxlength="11" pattern="\d{11}" inputmode="numeric">
+                        </div>
+                        <div class="col-md-5">
+                            <label class="form-label">Amount</label>
+                            <input type="number" step="0.01" min="0" name="amount" class="form-control" required>
+                        </div>
+                        <div class="col-md-2 d-grid">
+                            <label class="form-label invisible">Add</label>
+                            <button class="btn btn-primary" type="submit">Add</button>
+                        </div>
+                    </form>
+                </div>
                 <div class="card p-4">
                     <h2 class="h6 text-uppercase text-muted mb-3">All Recharges</h2>
                     <form method="get" class="row g-2 align-items-end mb-3" id="transFilterForm">
@@ -242,6 +344,47 @@ if ($editId) {
             </div>
         </div>
     </div>
+
+    <?php if ($modalRecharge): ?>
+        <div class="modal fade" id="newUserRechargeModal" tabindex="-1" aria-hidden="true">
+            <div class="modal-dialog modal-dialog-centered">
+                <div class="modal-content glass">
+                    <form method="post">
+                        <input type="hidden" name="action" value="confirm_new_user_recharge">
+                        <div class="modal-header">
+                            <h5 class="modal-title"><?= htmlspecialchars($modalRecharge['title'], ENT_QUOTES, 'UTF-8') ?></h5>
+                            <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button>
+                        </div>
+                        <div class="modal-body">
+                            <p class="text-muted"><?= htmlspecialchars($modalRecharge['message'], ENT_QUOTES, 'UTF-8') ?></p>
+                        </div>
+                        <div class="modal-footer">
+                            <button type="submit" class="btn btn-primary">OK</button>
+                        </div>
+                    </form>
+                </div>
+            </div>
+        </div>
+    <?php endif; ?>
+    <?php if ($popupSuccess): ?>
+        <div class="modal fade" id="successRechargeModal" tabindex="-1" aria-hidden="true">
+            <div class="modal-dialog modal-dialog-centered">
+                <div class="modal-content glass">
+                    <div class="modal-header">
+                        <h5 class="modal-title">Success</h5>
+                        <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button>
+                    </div>
+                    <div class="modal-body">
+                        <?= htmlspecialchars($popupSuccess, ENT_QUOTES, 'UTF-8') ?>
+                    </div>
+                    <div class="modal-footer">
+                        <button type="button" class="btn btn-primary" data-bs-dismiss="modal">OK</button>
+                    </div>
+                </div>
+            </div>
+        </div>
+    <?php endif; ?>
+    <script src="https://cdn.jsdelivr.net/npm/bootstrap@5.3.2/dist/js/bootstrap.bundle.min.js"></script>
     <script>
         const form = document.getElementById('transFilterForm');
         const searchInput = form.querySelector('input[name="q"]');
@@ -254,5 +397,17 @@ if ($editId) {
         });
         statusSelect.addEventListener('change', () => form.submit());
     </script>
+    <?php if ($modalRecharge): ?>
+        <script>
+            const newUserModal = new bootstrap.Modal(document.getElementById('newUserRechargeModal'));
+            newUserModal.show();
+        </script>
+    <?php endif; ?>
+    <?php if ($popupSuccess): ?>
+        <script>
+            const successModal = new bootstrap.Modal(document.getElementById('successRechargeModal'));
+            successModal.show();
+        </script>
+    <?php endif; ?>
 </body>
 </html>

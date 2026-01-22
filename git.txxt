@@ -1,0 +1,6 @@
+cd /path/to/your/local/project
+git init
+git add .
+git commit -m "Initial commit of local project"
+git remote add origin https://github.com
+git push -u origin main

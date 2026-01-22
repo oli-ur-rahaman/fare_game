@@ -37,6 +37,7 @@ if (current_role() !== 3) {
                     <p class="text-muted mb-3">This area will host the guessing game for normal users.</p>
                     <div class="d-flex justify-content-center gap-2">
                         <a class="btn btn-primary" href="<?= htmlspecialchars(BASE_PATH, ENT_QUOTES, 'UTF-8') ?>/my_guess.php">My Guess</a>
+                        <a class="btn btn-outline-secondary" href="<?= htmlspecialchars(BASE_PATH, ENT_QUOTES, 'UTF-8') ?>/profile.php">Profile</a>
                         <a class="btn btn-outline-danger" href="<?= htmlspecialchars(BASE_PATH, ENT_QUOTES, 'UTF-8') ?>/logout.php">Logout</a>
                     </div>
                 </div>

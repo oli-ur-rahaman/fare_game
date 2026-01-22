@@ -35,6 +35,9 @@ if (current_role() !== 2) {
                 <div class="card p-4 text-center">
                     <h1 class="h4 fw-bold">Admin Dashboard</h1>
                     <p class="text-muted mb-0">This area will handle guesses on behalf of users.</p>
+                    <div class="d-flex justify-content-center gap-2 mt-3">
+                        <a class="btn btn-outline-secondary" href="<?= htmlspecialchars(BASE_PATH, ENT_QUOTES, 'UTF-8') ?>/profile.php">Profile</a>
+                    </div>
                 </div>
             </div>
         </div>

@@ -38,6 +38,76 @@ function take_flash_popup(): ?string
     return $message;
 }
 
+function take_post_guess_modal(): ?array
+{
+    if (empty($_SESSION['post_guess_modal'])) {
+        return null;
+    }
+    $data = $_SESSION['post_guess_modal'];
+    unset($_SESSION['post_guess_modal']);
+    return $data;
+}
+
+function save_guess(PDO $pdo, int $userId, array $optionsByQuestion, array $amountsByQuestion): int
+{
+    $pdo->beginTransaction();
+    $stmt = $pdo->prepare('INSERT INTO guesses (user_id) VALUES (?)');
+    $stmt->execute([$userId]);
+    $guessId = (int)$pdo->lastInsertId();
+
+    $answeredCount = 0;
+    foreach ($optionsByQuestion as $qid => $selectedOptions) {
+        $qid = (int)$qid;
+        $selectedOptions = array_values(array_filter(array_map('intval', (array)$selectedOptions)));
+        if (!$selectedOptions) {
+            continue;
+        }
+        $answeredCount++;
+
+        $stmt = $pdo->prepare('SELECT id, choice_number, factor FROM questions WHERE id = ?');
+        $stmt->execute([$qid]);
+        $question = $stmt->fetch();
+        if (!$question) {
+            throw new RuntimeException('Invalid question selected.');
+        }
+        $choiceNumber = (int)$question['choice_number'];
+        if ($choiceNumber > 0 && count($selectedOptions) !== $choiceNumber) {
+            throw new RuntimeException('Please select the required number of options for each question.');
+        }
+
+        $amount = (float)($amountsByQuestion[$qid] ?? 0);
+        if ($amount <= 0) {
+            throw new RuntimeException('Please enter an amount for every answered question.');
+        }
+
+        $inOptions = implode(',', array_fill(0, count($selectedOptions), '?'));
+        $params = array_merge([$qid], $selectedOptions);
+        $stmt = $pdo->prepare("SELECT id FROM options WHERE question_id = ? AND id IN ($inOptions)");
+        $stmt->execute($params);
+        $validOptions = $stmt->fetchAll(PDO::FETCH_COLUMN);
+        if (count($validOptions) !== count($selectedOptions)) {
+            throw new RuntimeException('Invalid options selected.');
+        }
+
+        $factor = (float)$question['factor'];
+        $factored = $amount * $factor;
+        $stmt = $pdo->prepare('INSERT INTO guess_val (guess_id, question_id, user_id, amount, factored_amount) VALUES (?, ?, ?, ?, ?)');
+        $stmt->execute([$guessId, $qid, $userId, $amount, $factored]);
+
+        $stmt = $pdo->prepare('INSERT INTO guess_item (guess_id, question_id, options_id) VALUES (?, ?, ?)');
+        foreach ($selectedOptions as $optionId) {
+            $stmt->execute([$guessId, $qid, $optionId]);
+        }
+    }
+
+    if ($answeredCount === 0) {
+        throw new RuntimeException('Please answer at least one question.');
+    }
+
+    $pdo->commit();
+    return $guessId;
+}
+
 $boardId = (int)($_GET['board_id'] ?? 0);
 $questionId = (int)($_GET['question_id'] ?? 0);
 $editBoardId = (int)($_GET['edit_board_id'] ?? 0);
@@ -139,9 +209,9 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 flash('Correct answer updated.');
                 break;
             case 'post_guess':
-                $userId = (int)($_SESSION['user_id'] ?? 0);
-                if ($userId <= 0) {
-                    throw new RuntimeException('User account is required to post a guess.');
+                $targetMobile = trim($_POST['target_mobile'] ?? '');
+                if (!preg_match('/^\d{11}$/', $targetMobile)) {
+                    throw new RuntimeException('Enter a valid 11-digit mobile number.');
                 }
                 $optionsByQuestion = $_POST['options'] ?? [];
                 $amountsByQuestion = $_POST['amount'] ?? [];
@@ -164,10 +234,61 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                     throw new RuntimeException('Please answer at least one question and enter an amount.');
                 }
 
-                $pdo->beginTransaction();
-                $stmt = $pdo->prepare('INSERT INTO guesses (user_id) VALUES (?)');
+                $totalAmount = 0.0;
+                foreach ($amountsByQuestion as $amountRaw) {
+                    $totalAmount += (float)$amountRaw;
+                }
+
+                $stmt = $pdo->prepare('SELECT id FROM users WHERE mobile = ? LIMIT 1');
+                $stmt->execute([$targetMobile]);
+                $userId = (int)($stmt->fetchColumn() ?? 0);
+
+                if ($userId <= 0) {
+                    $_SESSION['pending_post_guess'] = [
+                        'mobile' => $targetMobile,
+                        'options' => $optionsByQuestion,
+                        'amounts' => $amountsByQuestion,
+                        'total' => $totalAmount,
+                        'mode' => 'new_user',
+                    ];
+                    $_SESSION['post_guess_modal'] = [
+                        'title' => 'New User',
+                        'message' => 'This is a new user. Do you want to register?',
+                        'label' => 'Initial balance',
+                        'min' => $totalAmount,
+                        'default' => $totalAmount,
+                    ];
+                    break;
+                }
+
+                $stmt = $pdo->prepare('SELECT COALESCE(SUM(amount),0) FROM recharge WHERE user_id = ? AND status = 1');
                 $stmt->execute([$userId]);
-                $guessId = (int)$pdo->lastInsertId();
+                $balance = (float)$stmt->fetchColumn();
+                $stmt = $pdo->prepare('SELECT COALESCE(SUM(amount),0) FROM guess_val WHERE user_id = ?');
+                $stmt->execute([$userId]);
+                $spent = (float)$stmt->fetchColumn();
+                $available = $balance - $spent;
+
+                if ($totalAmount > $available) {
+                    $needed = $totalAmount - $available;
+                    $_SESSION['pending_post_guess'] = [
+                        'mobile' => $targetMobile,
+                        'user_id' => $userId,
+                        'options' => $optionsByQuestion,
+                        'amounts' => $amountsByQuestion,
+                        'total' => $totalAmount,
+                        'mode' => 'recharge',
+                        'needed' => $needed,
+                    ];
+                    $_SESSION['post_guess_modal'] = [
+                        'title' => 'Insufficient Balance',
+                        'message' => 'Amount is insufficient. You need to recharge at least ' . number_format($needed, 2) . '.',
+                        'label' => 'Recharge amount',
+                        'min' => $needed,
+                        'default' => $needed,
+                    ];
+                    break;
+                }
 
                 foreach ($amountsByQuestion as $qid => $amountRaw) {
                     $qid = (int)$qid;
@@ -178,56 +299,39 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                     }
                 }
 
-                $answeredCount = 0;
-                foreach ($optionsByQuestion as $qid => $selectedOptions) {
-                    $qid = (int)$qid;
-                    $selectedOptions = array_values(array_filter(array_map('intval', (array)$selectedOptions)));
-                    if (!$selectedOptions) {
-                        continue;
-                    }
-                    $answeredCount++;
-
-                    $stmt = $pdo->prepare('SELECT id, choice_number, factor FROM questions WHERE id = ?');
-                    $stmt->execute([$qid]);
-                    $question = $stmt->fetch();
-                    if (!$question) {
-                        throw new RuntimeException('Invalid question selected.');
-                    }
-                    $choiceNumber = (int)$question['choice_number'];
-                    if ($choiceNumber > 0 && count($selectedOptions) !== $choiceNumber) {
-                        throw new RuntimeException('Please select the required number of options for each question.');
-                    }
-
-                    $amount = (float)($amountsByQuestion[$qid] ?? 0);
-                    if ($amount <= 0) {
-                        throw new RuntimeException('Please enter an amount for every answered question.');
-                    }
-
-                    $inOptions = implode(',', array_fill(0, count($selectedOptions), '?'));
-                    $params = array_merge([$qid], $selectedOptions);
-                    $stmt = $pdo->prepare("SELECT id FROM options WHERE question_id = ? AND id IN ($inOptions)");
-                    $stmt->execute($params);
-                    $validOptions = $stmt->fetchAll(PDO::FETCH_COLUMN);
-                    if (count($validOptions) !== count($selectedOptions)) {
-                        throw new RuntimeException('Invalid options selected.');
-                    }
-
-                    $factor = (float)$question['factor'];
-                    $factored = $amount * $factor;
-                    $stmt = $pdo->prepare('INSERT INTO guess_val (guess_id, question_id, user_id, amount, factored_amount) VALUES (?, ?, ?, ?, ?)');
-                    $stmt->execute([$guessId, $qid, $userId, $amount, $factored]);
-
-                    $stmt = $pdo->prepare('INSERT INTO guess_item (guess_id, question_id, options_id) VALUES (?, ?, ?)');
-                    foreach ($selectedOptions as $optionId) {
-                        $stmt->execute([$guessId, $qid, $optionId]);
-                    }
+                $guessId = save_guess($pdo, $userId, $optionsByQuestion, $amountsByQuestion);
+                flash("Guess saved successfully. Guess ID: {$guessId}.");
+                set_flash_popup("Your guess id is {$guessId}. Your guess is saved successfully.");
+                break;
+            case 'confirm_post_guess':
+                $data = $_SESSION['pending_post_guess'] ?? null;
+                if (!$data) {
+                    throw new RuntimeException('No pending guess found.');
+                }
+                $amount = (float)($_POST['balance_amount'] ?? 0);
+                $minAmount = (float)($data['mode'] === 'recharge' ? ($data['needed'] ?? 0) : ($data['total'] ?? 0));
+                if ($amount < $minAmount) {
+                    throw new RuntimeException('Amount is below the required minimum.');
                 }
 
-                if ($answeredCount === 0) {
-                    throw new RuntimeException('Please answer at least one question.');
+                $pdo->beginTransaction();
+                if ($data['mode'] === 'new_user') {
+                    $stmt = $pdo->prepare('INSERT INTO users (mobile, role, status) VALUES (?, 3, 1)');
+                    $stmt->execute([$data['mobile']]);
+                    $userId = (int)$pdo->lastInsertId();
+                } else {
+                    $userId = (int)($data['user_id'] ?? 0);
                 }
+                if ($userId <= 0) {
+                    throw new RuntimeException('User not found.');
+                }
+                $stmt = $pdo->prepare('INSERT INTO recharge (user_id, amount, tnx_num, status) VALUES (?, ?, ?, 1)');
+                $stmt->execute([$userId, $amount, 'ADMIN']);
 
                 $pdo->commit();
+
+                $guessId = save_guess($pdo, $userId, $data['options'] ?? [], $data['amounts'] ?? []);
+                unset($_SESSION['pending_post_guess']);
                 flash("Guess saved successfully. Guess ID: {$guessId}.");
                 set_flash_popup("Your guess id is {$guessId}. Your guess is saved successfully.");
                 break;
@@ -438,11 +542,11 @@ if ($editOptionId) {
         <div class="container-fluid">
             <span class="navbar-brand fw-bold">Fare Game Superadmin</span>
             <div class="ms-auto d-flex gap-2">
-                <button class="btn btn-outline-success btn-sm" data-bs-toggle="modal" data-bs-target="#postGuessModal">Post Guess</button>
                 <button class="btn btn-outline-primary btn-sm" data-bs-toggle="modal" data-bs-target="#csvUploadModal">Upload CSV</button>
                 <a class="btn btn-outline-dark btn-sm" href="<?= htmlspecialchars(BASE_PATH, ENT_QUOTES, 'UTF-8') ?>/superadmin/guesses.php">Guesses</a>
-                <a class="btn btn-outline-info btn-sm" href="<?= htmlspecialchars(BASE_PATH, ENT_QUOTES, 'UTF-8') ?>/superadmin/interface.php">Interface</a>
+                <a class="btn btn-outline-info btn-sm" href="<?= htmlspecialchars(BASE_PATH, ENT_QUOTES, 'UTF-8') ?>/superadmin/users.php">Users</a>
                 <a class="btn btn-outline-warning btn-sm" href="<?= htmlspecialchars(BASE_PATH, ENT_QUOTES, 'UTF-8') ?>/superadmin/trans.php">Trans</a>
+                <a class="btn btn-outline-secondary btn-sm" href="<?= htmlspecialchars(BASE_PATH, ENT_QUOTES, 'UTF-8') ?>/profile.php">Profile</a>
                 <a class="btn btn-outline-secondary btn-sm" href="<?= htmlspecialchars(BASE_PATH, ENT_QUOTES, 'UTF-8') ?>/superadmin/settings.php">Settings</a>
                 <a class="btn btn-outline-secondary btn-sm" href="<?= htmlspecialchars(BASE_PATH, ENT_QUOTES, 'UTF-8') ?>/superadmin/question_paper.php">Question Paper</a>
                 <a class="btn btn-outline-danger btn-sm" href="<?= htmlspecialchars(BASE_PATH, ENT_QUOTES, 'UTF-8') ?>/superadmin/logout.php">Logout</a>
@@ -726,6 +830,10 @@ if ($editOptionId) {
                         <?php if (!$activeBoards): ?>
                             <div class="alert alert-info">No active boards to post.</div>
                         <?php endif; ?>
+                        <div class="mb-4">
+                            <label class="form-label">Mobile Number (11 digits)</label>
+                            <input type="text" name="target_mobile" class="form-control" required minlength="11" maxlength="11" pattern="\d{11}" inputmode="numeric">
+                        </div>
                         <?php foreach ($activeBoards as $board): ?>
                             <div class="mb-4">
                                 <div class="fw-bold text-center mb-3"><?= htmlspecialchars($board['name'], ENT_QUOTES, 'UTF-8') ?></div>
@@ -778,6 +886,33 @@ if ($editOptionId) {
             </div>
         </div>
     </div>
+
+    <?php $postGuessModal = take_post_guess_modal(); ?>
+    <?php if ($postGuessModal): ?>
+        <div class="modal fade" id="postGuessBalanceModal" tabindex="-1" aria-hidden="true">
+            <div class="modal-dialog modal-dialog-centered">
+                <div class="modal-content glass">
+                    <form method="post">
+                        <input type="hidden" name="action" value="confirm_post_guess">
+                        <div class="modal-header">
+                            <h5 class="modal-title"><?= htmlspecialchars($postGuessModal['title'], ENT_QUOTES, 'UTF-8') ?></h5>
+                            <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button>
+                        </div>
+                        <div class="modal-body">
+                            <p class="text-muted"><?= htmlspecialchars($postGuessModal['message'], ENT_QUOTES, 'UTF-8') ?></p>
+                            <div class="mb-3">
+                                <label class="form-label"><?= htmlspecialchars($postGuessModal['label'], ENT_QUOTES, 'UTF-8') ?></label>
+                                <input type="number" step="0.01" min="<?= htmlspecialchars((string)$postGuessModal['min'], ENT_QUOTES, 'UTF-8') ?>" name="balance_amount" class="form-control" value="<?= htmlspecialchars((string)$postGuessModal['default'], ENT_QUOTES, 'UTF-8') ?>" required>
+                            </div>
+                        </div>
+                        <div class="modal-footer">
+                            <button type="submit" class="btn btn-primary">OK</button>
+                        </div>
+                    </form>
+                </div>
+            </div>
+        </div>
+    <?php endif; ?>
 
     <script src="https://cdn.jsdelivr.net/npm/bootstrap@5.3.2/dist/js/bootstrap.bundle.min.js"></script>
     <style>
@@ -908,5 +1043,11 @@ if ($editOptionId) {
             guessSavedModal.show();
         }
     </script>
+    <?php if (!empty($postGuessModal)): ?>
+        <script>
+            const balanceModal = new bootstrap.Modal(document.getElementById('postGuessBalanceModal'));
+            balanceModal.show();
+        </script>
+    <?php endif; ?>
 </body>
 </html>

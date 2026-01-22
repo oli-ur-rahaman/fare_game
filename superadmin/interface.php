@@ -5,6 +5,9 @@ require_once __DIR__ . '/../includes/auth.php';
 require_once __DIR__ . '/../includes/db.php';
 
 require_superadmin();
+header('Location: ' . BASE_PATH . '/superadmin/settings.php');
+exit;
+
 $pdo = db();
 
 function flash(string $message, string $type = 'success'): void

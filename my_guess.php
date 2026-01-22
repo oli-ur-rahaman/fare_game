@@ -331,6 +331,7 @@ if ($activeBoards) {
             <span class="navbar-brand fw-bold">My Guess</span>
             <div class="ms-auto d-flex gap-2">
                 <button class="btn btn-primary btn-sm" data-bs-toggle="modal" data-bs-target="#postGuessModal">Post a Guess</button>
+                <a class="btn btn-outline-secondary btn-sm" href="<?= htmlspecialchars(BASE_PATH, ENT_QUOTES, 'UTF-8') ?>/profile.php">Profile</a>
                 <a class="btn btn-outline-danger btn-sm" href="<?= htmlspecialchars(BASE_PATH, ENT_QUOTES, 'UTF-8') ?>/logout.php">Logout</a>
                 <a class="btn btn-outline-secondary btn-sm" href="<?= htmlspecialchars(BASE_PATH, ENT_QUOTES, 'UTF-8') ?>/index.php">Back</a>
             </div>
